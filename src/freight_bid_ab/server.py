@@ -20,6 +20,9 @@ from .noshow_guardrail.contracts import GuardrailPolicy
 from .noshow_guardrail.service import NoshowGuardrailService
 from .ortho_layer_router.contracts import RouteRequest
 from .ortho_layer_router.service import OrthoLayerRouterService
+from .quote_guardrail.benchmark import run_performance_guard_benchmark
+from .quote_guardrail.contracts import QuoteGuardPolicy, QuoteGuardRequest
+from .quote_guardrail.service import QuoteGuardrailService
 from .srm_chi_detector.contracts import SRMPolicy
 from .srm_chi_detector.service import SRMChiDetectorService
 
@@ -48,6 +51,13 @@ class FreightBidABApp:
         {"method": "POST", "path": "/api/breaker/trip", "summary": "乐观锁触发实验层熔断并刷新摘要"},
         {"method": "POST", "path": "/api/breaker/recover", "summary": "乐观锁恢复已熔断实验层"},
         {"method": "GET", "path": "/api/ab/journal", "summary": "查询路由裁决单与熔断回切凭证"},
+        {"method": "POST", "path": "/api/quote/resolve", "summary": "整车报价护栏：按裁决给出新线试验价/基准价并隔离单车天价"},
+        {"method": "POST", "path": "/api/lane/evaluate", "summary": "车道护栏：多车队持续放空检测、未知爽约率评估与车道回切凭证"},
+        {"method": "POST", "path": "/api/lane/portfolio", "summary": "新线组合续试裁决：证据不足时由护栏决定哪些线继续"},
+        {"method": "GET", "path": "/api/quote/lane-vouchers", "summary": "查询车道级回切凭证及其证据依据"},
+        {"method": "GET", "path": "/api/quote/decisions", "summary": "查询整车报价护栏裁决记录"},
+        {"method": "GET", "path": "/api/quote/lane-states", "summary": "查询各车道报价护栏模式（TRIAL/BASELINE）"},
+        {"method": "POST", "path": "/api/quote/bench", "summary": "高峰并发尾延迟/峰值内存一成增幅护栏基准"},
     )
 
     def __init__(
@@ -77,6 +87,10 @@ class FreightBidABApp:
             policy=SRMPolicy.from_dict(self.policy_data.get("srm", {}))
         )
         self.journal = ExperimentJournalService(store=self.store)
+        self.quote_guard = QuoteGuardrailService(
+            policy=QuoteGuardPolicy.from_dict(self.policy_data.get("quote_guardrail", {})),
+            store=self.store,
+        )
         self.breaker = BreakerStateControlService(
             store=self.store,
             router_service=self.router,
@@ -112,6 +126,26 @@ class FreightBidABApp:
                 return self._handle_recover(body)
             if verb == "GET" and path == "/api/ab/journal":
                 return self._handle_journal(query)
+            if verb == "POST" and path in {
+                "/api/quote/resolve", "/api/quote/guard", "/api/quote/guardrail",
+                "/api/ab/quote-guard", "/api/ab/quote-guardrail",
+            }:
+                return self._handle_quote_resolve(body)
+            if verb == "POST" and path in {
+                "/api/lane/evaluate", "/api/lane/guard", "/api/lane/guardrail",
+                "/api/ab/lane-guard", "/api/ab/lane-guardrail",
+            }:
+                return self._handle_lane_evaluate(body)
+            if verb == "POST" and path in {"/api/lane/portfolio", "/api/quote/portfolio"}:
+                return self._handle_lane_portfolio(body)
+            if verb == "GET" and path in {"/api/quote/lane-vouchers", "/api/lane/vouchers"}:
+                return self._handle_lane_vouchers(query)
+            if verb == "GET" and path == "/api/quote/decisions":
+                return self._handle_quote_decisions(query)
+            if verb == "GET" and path in {"/api/quote/lane-states", "/api/lane/states"}:
+                return 200, {"lanes": self.quote_guard.lane_states()}
+            if verb == "POST" and path in {"/api/quote/bench", "/api/bench"}:
+                return self._handle_quote_bench(body)
             return 404, {
                 "error_code": "ERR_NOT_FOUND",
                 "message": f"Route not found: {verb} {path}",
@@ -266,6 +300,114 @@ class FreightBidABApp:
         digest_filter = query.get("digest", [None])[0]
         snapshot = self.journal.query_journal(limit=limit, kind=kind, digest_filter=digest_filter)
         return 200, snapshot.to_dict()
+
+    # ------------------------------------------------------------------
+    # 整车报价护栏
+    # ------------------------------------------------------------------
+
+    def _handle_quote_resolve(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        request = QuoteGuardRequest.from_dict(body)
+        ticket = body.get("ticket")
+        run_routing = bool(body.get("run_routing", True))
+
+        if ticket is None and run_routing:
+            route_req = RouteRequest(
+                request_id=request.request_id,
+                driver_id=request.driver_id,
+                lane_id=request.lane_id,
+                quote_amount=float(body.get("route_quote_amount", request.quote_amount)),
+                layer_ids=tuple(str(x) for x in body.get("layer_ids", [])),
+            )
+            layers = self.store.list_layers()
+            digest = self.store.get_routing_digest()
+            ticket = self.router.route(route_req, layers, digest)
+            self.journal.record_decision(ticket)
+            decision = self.quote_guard.resolve_quote(request, ticket=ticket)
+            payload = decision.to_dict()
+            payload["ticket"] = ticket.to_dict()
+            return 200, payload
+
+        decision = self.quote_guard.resolve_quote(request, ticket=ticket)
+        payload = decision.to_dict()
+        if isinstance(ticket, dict):
+            payload["ticket"] = ticket
+        return 200, payload
+
+    def _handle_lane_evaluate(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        observations = body.get("observations") or body.get("empty_run_events") or body.get("events") or []
+        lane_id = body.get("lane_id")
+        if lane_id is None and observations and isinstance(observations[0], dict):
+            lane_id = observations[0].get("lane_id")
+        if lane_id is None or not str(lane_id).strip():
+            raise FreightABError("lane_id is required (top-level or in the first observation)")
+        lane_id = str(lane_id)
+        policy_override = body.get("quote_guard_policy") or body.get("policy")
+        auto_rollback = body.get("auto_rollback", True)
+        digest = str(body.get("routing_digest") or self.store.get_routing_digest())
+        verdict = self.quote_guard.evaluate_lane(
+            lane_id,
+            observations=observations,
+            policy_override=policy_override,
+            auto_rollback=bool(auto_rollback) if auto_rollback is not None else None,
+            actor=str(body.get("actor", "api_quote_guard")),
+            routing_digest=digest,
+            force_stop=bool(body.get("force_stop", False)),
+            is_new_lane=(bool(body["is_new_lane"]) if body.get("is_new_lane") is not None else None),
+            deal_summary=body.get("deal_summary") or body.get("rate_summary"),
+        )
+        verdict_dict = verdict.to_dict()
+        # 顶层平铺裁决字段，便于调用方直接读取 should_rollback/decision/voucher_id
+        result: dict[str, Any] = dict(verdict_dict)
+        result["lane_verdict"] = verdict_dict
+        if verdict.voucher_id:
+            vouchers = self.quote_guard.list_lane_vouchers(limit=50)
+            matched = next((v for v in vouchers if v.get("voucher_id") == verdict.voucher_id), None)
+            if matched is not None:
+                result["voucher"] = matched
+            journal_snapshot = self.journal.query_journal(limit=50, kind="voucher")
+            mirror = next(
+                (v for v in journal_snapshot.vouchers if v.get("voucher_id") == verdict.voucher_id),
+                None,
+            )
+            if mirror is not None:
+                result["journal_voucher"] = mirror
+        return 200, result
+
+    def _handle_lane_portfolio(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        lanes = body.get("lanes")
+        if not isinstance(lanes, list) or not lanes:
+            raise FreightABError("lanes must be a non-empty list")
+        policy_override = body.get("quote_guard_policy") or body.get("policy")
+        digest = str(body.get("routing_digest") or self.store.get_routing_digest())
+        portfolio = self.quote_guard.decide_portfolio(
+            lanes,
+            policy_override=policy_override,
+            routing_digest=digest,
+            actor=str(body.get("actor", "api_quote_guard")),
+            auto_rollback=bool(body.get("auto_rollback", True)),
+        )
+        return 200, portfolio.to_dict()
+
+    def _handle_lane_vouchers(self, query: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
+        limit = int(query.get("limit", ["20"])[0])
+        vouchers = self.quote_guard.list_lane_vouchers(limit=limit)
+        return 200, {"vouchers": vouchers, "count": len(vouchers)}
+
+    def _handle_quote_decisions(self, query: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
+        limit = int(query.get("limit", ["20"])[0])
+        decisions = self.quote_guard.list_quote_decisions(limit=limit)
+        return 200, {"decisions": decisions, "count": len(decisions)}
+
+    def _handle_quote_bench(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        report = run_performance_guard_benchmark(
+            policy=self.quote_guard.policy,
+            concurrency=body.get("concurrency"),
+            requests=body.get("requests"),
+            warmup=body.get("warmup"),
+            repeats=body.get("repeats"),
+            scenario=str(body.get("scenario", "quote_guard_hotpath")),
+        )
+        return 200, report.to_dict()
 
 
 def create_app(

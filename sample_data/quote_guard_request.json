@@ -1,0 +1,12 @@
+{
+  "request_id": "SAMPLE-QUOTE-GUARD-001",
+  "driver_id": "DRV-SKY-PRICE-9",
+  "lane_id": "SH-CD",
+  "quote_amount": 100000.0,
+  "fleet_id": "FLEET-SKY",
+  "baseline_price": 6500.0,
+  "variant": "baseline_v0",
+  "experiment_id": "exp_baseline_pricing",
+  "run_routing": false,
+  "actor": "sample_quote_guard"
+}

@@ -1,0 +1,15 @@
+{
+  "lane_id": "LANE-DEADHEAD",
+  "actor": "sample_lane_guard",
+  "routing_digest": "sample-lane-deadhead-digest",
+  "auto_rollback": true,
+  "observations": [
+    {"event_id": "SAMPLE-DH-A-0", "fleet_id": "FLEET-HUAYUN", "driver_id": "DRV-HY-1", "ts": 1765000100, "empty_run": true, "deadhead_compensation": 420.0},
+    {"event_id": "SAMPLE-DH-A-1", "fleet_id": "FLEET-HUAYUN", "driver_id": "DRV-HY-2", "ts": 1765000200, "empty_run": true, "deadhead_compensation": 420.0},
+    {"event_id": "SAMPLE-DH-A-2", "fleet_id": "FLEET-HUAYUN", "driver_id": "DRV-HY-3", "ts": 1765000300, "empty_run": true, "deadhead_compensation": 420.0},
+    {"event_id": "SAMPLE-DH-B-0", "fleet_id": "FLEET-ZHONGTIE", "driver_id": "DRV-ZT-1", "ts": 1765000150, "empty_run": true, "deadhead_compensation": 380.0},
+    {"event_id": "SAMPLE-DH-B-1", "fleet_id": "FLEET-ZHONGTIE", "driver_id": "DRV-ZT-2", "ts": 1765000250, "empty_run": true, "deadhead_compensation": 380.0},
+    {"event_id": "SAMPLE-DH-C-0", "fleet_id": "FLEET-SHUNFENG", "driver_id": "DRV-SF-1", "ts": 1765000400, "empty_run": true, "deadhead_compensation": 300.0},
+    {"event_id": "SAMPLE-DH-C-1", "fleet_id": "FLEET-SHUNFENG", "driver_id": "DRV-SF-2", "ts": 1765000500, "empty_run": false, "accepted": 1, "noshow": 0}
+  ]
+}

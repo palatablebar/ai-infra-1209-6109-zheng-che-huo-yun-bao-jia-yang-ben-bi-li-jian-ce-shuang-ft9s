@@ -116,7 +116,13 @@ class CupedEstimate:
 
 @dataclass(frozen=True)
 class ArmMetrics:
-    """单个实验臂的曝光、成交、爽约率与 CUPED 纠偏统计。"""
+    """单个实验臂的曝光、成交、爽约率与 CUPED 纠偏统计。
+
+    ``noshow_rate`` 始终是有界数值兜底（无成交时为 0.0，保持算术/历史兼容）；
+    率值是否真实可解释由 ``noshow_rate_status`` 显式标记：``UNKNOWN`` 表示无成交、
+    爽约率未知（不得解读为 0%），``KNOWN`` 表示有成交（含零爽约，率值即 0.0，
+    并给出 Wilson 95% 上界 ``noshow_rate_ci_upper`` 供保守评估）。
+    """
 
     arm_name: str
     exposures: int
@@ -130,6 +136,9 @@ class ArmMetrics:
     quote_price_stats: WelfordStats
     sample_status: str
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    noshow_rate_status: str = "KNOWN"
+    noshow_rate_known: bool = True
+    noshow_rate_ci_upper: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -139,6 +148,13 @@ class ArmMetrics:
             "noshows": self.noshows,
             "deal_rate": round(self.deal_rate, 6),
             "noshow_rate": round(self.noshow_rate, 6),
+            "noshow_rate_status": self.noshow_rate_status,
+            "noshow_rate_known": self.noshow_rate_known,
+            "noshow_rate_ci_upper": (
+                round(self.noshow_rate_ci_upper, 6)
+                if self.noshow_rate_ci_upper is not None
+                else None
+            ),
             "noshow_per_exposure": round(self.noshow_per_exposure, 6),
             "raw_outcome_stats": self.raw_outcome_stats.to_dict(),
             "cuped_outcome_stats": self.cuped_outcome_stats.to_dict(),

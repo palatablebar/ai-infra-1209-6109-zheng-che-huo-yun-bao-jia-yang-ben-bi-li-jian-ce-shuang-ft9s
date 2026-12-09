@@ -16,6 +16,23 @@ from .contracts import (
     WelfordStats,
 )
 
+WILSON_Z_95 = 1.959963984540054
+
+
+def wilson_noshow_upper_bound(noshows: int, deals: int, z: float = WILSON_Z_95) -> float | None:
+    """爽约率（noshows/deals）的 Wilson 95% 上界；无成交时不可计算。
+
+    零爽约且有成交时返回 ``z^2/(n+z^2)`` 的保守上界，使“成交后零爽约”仍被
+    显式评估，而不是被当作缺失或直接忽略。
+    """
+    if deals <= 0:
+        return None
+    p_hat = max(0.0, min(1.0, noshows / deals))
+    denom = 1.0 + (z * z) / deals
+    center = p_hat + (z * z) / (2.0 * deals)
+    half = z * math.sqrt(p_hat * (1.0 - p_hat) / deals + (z * z) / (4.0 * deals * deals))
+    return max(0.0, min(1.0, (center + half) / denom))
+
 
 class WelfordAccumulator:
     """单变量 Welford 在线均值与样本方差累积器，避免大偏移量灾难性相消。"""
@@ -184,8 +201,21 @@ def summarize_arm_metrics(
 
     warnings: list[str] = []
     deal_rate = (deals / exposures) if exposures > 0 else 0.0
+    # 数值兜底率：无成交时保持 0.0 供算术/历史兼容；可解释性由状态标记承载。
     noshow_rate = (noshows / deals) if deals > 0 else 0.0
     noshow_per_exposure = (noshows / exposures) if exposures > 0 else 0.0
+
+    if deals == 0:
+        # 无成交 -> 爽约率未知：显式 UNKNOWN，绝不能标成 0% 的良好表现
+        noshow_rate_status = "UNKNOWN"
+        noshow_rate_known = False
+        noshow_rate_ci_upper: float | None = None
+        warnings.append("noshow_rate_unknown_no_deals")
+    else:
+        # 有成交即率值已知；零爽约时率为 0.0，但仍计算 Wilson 上界参与评估
+        noshow_rate_status = "KNOWN"
+        noshow_rate_known = True
+        noshow_rate_ci_upper = wilson_noshow_upper_bound(noshows, deals)
 
     if exposures == 0:
         sample_status = "EMPTY_ARM"
@@ -215,6 +245,9 @@ def summarize_arm_metrics(
         quote_price_stats=price_acc.summarize(),
         sample_status=sample_status,
         warnings=tuple(warnings),
+        noshow_rate_status=noshow_rate_status,
+        noshow_rate_known=noshow_rate_known,
+        noshow_rate_ci_upper=noshow_rate_ci_upper,
     )
 
 

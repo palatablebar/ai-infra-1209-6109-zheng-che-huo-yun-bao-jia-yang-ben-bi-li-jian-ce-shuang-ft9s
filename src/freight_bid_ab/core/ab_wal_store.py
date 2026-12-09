@@ -234,6 +234,47 @@ class ABWalStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS lane_guard_state (
+                    lane_id TEXT PRIMARY KEY,
+                    mode TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    decision TEXT NOT NULL,
+                    voucher_id TEXT,
+                    routing_digest TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS lane_rollback_vouchers (
+                    voucher_id TEXT PRIMARY KEY,
+                    lane_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    rule TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    routing_digest TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS quote_price_decisions (
+                    decision_id TEXT PRIMARY KEY,
+                    request_id TEXT NOT NULL,
+                    lane_id TEXT NOT NULL,
+                    ticket_id TEXT,
+                    routing_digest TEXT,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
             conn.execute("COMMIT;")
         except Exception:
             if conn.in_transaction:
@@ -587,6 +628,158 @@ class ABWalStore:
             try:
                 rows = conn.execute(
                     "SELECT payload_json FROM breaker_vouchers ORDER BY rowid DESC LIMIT ?",
+                    (max(1, int(limit)),),
+                ).fetchall()
+                return [json.loads(r["payload_json"]) for r in rows]
+            finally:
+                conn.close()
+
+    # ------------------------------------------------------------------
+    # 整车报价护栏：车道状态 / 车道回切凭证 / 报价裁决持久化
+    # ------------------------------------------------------------------
+
+    def upsert_lane_guard_state(self, payload: dict[str, Any]) -> None:
+        """写入（或更新）单条车道的报价护栏模式（TRIAL / BASELINE）。"""
+        with self._lock:
+            conn = self._open_connection(self.active_path)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT INTO lane_guard_state (
+                        lane_id, mode, state, decision, voucher_id,
+                        routing_digest, payload_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(lane_id) DO UPDATE SET
+                        mode=excluded.mode,
+                        state=excluded.state,
+                        decision=excluded.decision,
+                        voucher_id=excluded.voucher_id,
+                        routing_digest=excluded.routing_digest,
+                        payload_json=excluded.payload_json,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        str(payload["lane_id"]),
+                        str(payload["mode"]),
+                        str(payload["state"]),
+                        str(payload["decision"]),
+                        payload.get("voucher_id"),
+                        str(payload.get("routing_digest", "")),
+                        json.dumps(payload, ensure_ascii=False),
+                        utc_now_iso(),
+                    ),
+                )
+                conn.execute("COMMIT;")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+
+    def get_lane_guard_state(self, lane_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            conn = self._open_connection(self.active_path)
+            try:
+                row = conn.execute(
+                    "SELECT payload_json FROM lane_guard_state WHERE lane_id = ?",
+                    (str(lane_id),),
+                ).fetchone()
+                return json.loads(row["payload_json"]) if row else None
+            finally:
+                conn.close()
+
+    def list_lane_guard_states(self) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._open_connection(self.active_path)
+            try:
+                rows = conn.execute(
+                    "SELECT payload_json FROM lane_guard_state ORDER BY lane_id"
+                ).fetchall()
+                return [json.loads(r["payload_json"]) for r in rows]
+            finally:
+                conn.close()
+
+    def insert_lane_rollback_voucher(self, voucher: dict[str, Any]) -> None:
+        with self._lock:
+            conn = self._open_connection(self.active_path)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO lane_rollback_vouchers (
+                        voucher_id, lane_id, action, rule, reason,
+                        routing_digest, payload_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(voucher["voucher_id"]),
+                        str(voucher["lane_id"]),
+                        str(voucher.get("action", "LANE_ROLLBACK")),
+                        str(voucher.get("rule", "")),
+                        str(voucher.get("reason", "")),
+                        str(voucher.get("routing_digest", "")),
+                        json.dumps(voucher, ensure_ascii=False),
+                        str(voucher.get("created_at", utc_now_iso())),
+                    ),
+                )
+                conn.execute("COMMIT;")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+
+    def fetch_recent_lane_rollback_vouchers(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._open_connection(self.active_path)
+            try:
+                rows = conn.execute(
+                    "SELECT payload_json FROM lane_rollback_vouchers ORDER BY rowid DESC LIMIT ?",
+                    (max(1, int(limit)),),
+                ).fetchall()
+                return [json.loads(r["payload_json"]) for r in rows]
+            finally:
+                conn.close()
+
+    def insert_quote_decision(self, decision: dict[str, Any]) -> None:
+        with self._lock:
+            conn = self._open_connection(self.active_path)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO quote_price_decisions (
+                        decision_id, request_id, lane_id, ticket_id,
+                        routing_digest, payload_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(decision["decision_id"]),
+                        str(decision["request_id"]),
+                        str(decision["lane_id"]),
+                        decision.get("ticket_id", ""),
+                        decision.get("routing_digest", ""),
+                        json.dumps(decision, ensure_ascii=False),
+                        str(decision.get("created_at", utc_now_iso())),
+                    ),
+                )
+                conn.execute("COMMIT;")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK;")
+                raise
+            finally:
+                conn.close()
+
+    def fetch_recent_quote_decisions(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._open_connection(self.active_path)
+            try:
+                rows = conn.execute(
+                    "SELECT payload_json FROM quote_price_decisions ORDER BY rowid DESC LIMIT ?",
                     (max(1, int(limit)),),
                 ).fetchall()
                 return [json.loads(r["payload_json"]) for r in rows]

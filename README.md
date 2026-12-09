@@ -13,6 +13,7 @@
 - **SRM 分流失配检测 (`srm_chi_detector`)**：执行皮尔逊卡方拟合优度检验，结合平移 LogSumExp/Softmax 对极端对数似然比计算数值稳定的后验失配风险概率。
 - **WAL 乐观锁熔断状态机与摘要失效广播 (`breaker_state_ctl`)**：基于 SQLite WAL `BEGIN IMMEDIATE` 与版本号 CAS 控制实验层的运行/熔断/恢复状态，每次状态迁移重新计算 `routing_digest` 并向路由器、槽位分配器与审计台账广播缓存失效。
 - **路由裁决单与熔断回切台账 (`experiment_journal`)**：记录分流裁决单及爽约/SRM 熔断回切凭证，绑定生效时的 `routing_digest`，支持原子临时文件替换落盘。
+- **整车报价护栏 (`quote_guardrail`)**：让新线首单按正交裁决取得**适用试验价或基准价**（报价绑定 `ticket_id`/`routing_digest`）；无成交时爽约率显式标记 `UNKNOWN`，成交后零爽约仍以 `KNOWN=0` + Wilson 上界评估；单车天价按车道隔离拦截/钳制、绝不污染其他干线基准；对多支车队持续放空的车道生成带完整证据链（规则、阈值、车队连串、事件 ID/时间戳）的车道级回切凭证并强制该车道回切基准价；证据不足时由护栏裁决哪些新线继续试跑以攒够样本；内置高峰并发 `bench` 护栏，p99 尾延迟与峰值内存增幅上限均为 10%。
 
 ## 目录结构
 
@@ -32,7 +33,8 @@
 │   ├── srm_chi_detector/              # SRM 卡方检验与稳定 LogSumExp 后验风险
 │   ├── breaker_state_ctl/             # 熔断状态机与跨模块 routing_digest 广播
 │   ├── experiment_journal/            # 裁决单、回切凭证与审计台账
-│   ├── cli.py                         # 命令行入口
+│   ├── quote_guardrail/               # 整车报价护栏：新线适用价、天价车道隔离、多车队放空回切、续试裁决、一成性能门
+│   ├── cli.py                         # 命令行入口（demo/degraded/route/guardrail/trip/recover/quote-guard/lane-guard/lane-portfolio/bench/fuzz/fault-replay/run）
 │   └── server.py                      # 纯标准库 HTTP 诊断与控制服务
 └── tests/                             # 单元测试与端到端集成测试
 ```
@@ -53,6 +55,23 @@ PYTHONPATH=src python3 -m freight_bid_ab.cli degraded
 
 # 单条找货请求正交分流
 PYTHONPATH=src python3 -m freight_bid_ab.cli route-request --driver DRV-8841 --lane SH-CD --quote 6450
+
+# 整车报价护栏：新线首单适用价 / 单车天价车道隔离（输入为 QuoteGuardRequest JSON）
+PYTHONPATH=src python3 -m freight_bid_ab.cli quote-guard --input sample_data/quote_guard_request.json --db /tmp/freight_qa.sqlite3
+
+# 车道护栏：多支车队持续放空检测 + 未知爽约率评估 + 车道回切凭证
+PYTHONPATH=src python3 -m freight_bid_ab.cli lane-guard --input sample_data/lane_guard_request.json --db /tmp/freight_qa.sqlite3
+
+# 新线组合续试裁决（证据不足时由护栏决定哪些线继续）
+python3 -c "import json; d=json.load(open('sample_data/lane_quote_scenarios.json')); json.dump(d['portfolio_request'], open('/tmp/portfolio.json','w'), ensure_ascii=False)"
+PYTHONPATH=src python3 -m freight_bid_ab.cli lane-portfolio --input /tmp/portfolio.json --db /tmp/freight_qa.sqlite3
+
+# 高峰并发性能护栏（p99 尾延迟 / 峰值内存增幅一成上限）
+PYTHONPATH=src python3 -m freight_bid_ab.cli bench --concurrency 16 --requests 1000 --repeats 3
+
+# 对抗模糊演练与故障场景回放（含报价裁决 + 回切凭证依据链）
+PYTHONPATH=src python3 -m freight_bid_ab.cli fuzz --seed 20261209 --cases 300
+PYTHONPATH=src python3 -m freight_bid_ab.cli fault-replay --input sample_data/lane_quote_scenarios.json
 
 # 启动 HTTP 服务（默认端口 8000）
 PYTHONPATH=src python3 -m freight_bid_ab.server --host 0.0.0.0 --port 8000
@@ -77,3 +96,10 @@ curl -s http://127.0.0.1:18809/routes
 | `POST` | `/api/breaker/trip` | 带乐观锁版本号触发实验层熔断并刷新 `routing_digest` |
 | `POST` | `/api/breaker/recover` | 带乐观锁版本号恢复已熔断实验层并广播失效 |
 | `GET` | `/api/ab/journal` | 查询近期分流裁决单与熔断回切凭证 |
+| `POST` | `/api/quote/resolve` | 整车报价护栏：先正交分流再按裁决给出新线试验价/基准价，隔离单车天价 |
+| `POST` | `/api/lane/evaluate` | 车道护栏：未知爽约率标记、多车队持续放空检测与车道回切凭证（平铺 `should_rollback`/`decision`/`evidence`） |
+| `POST` | `/api/lane/portfolio` | 一批新线的续试/回切/止损组合裁决 |
+| `GET` | `/api/quote/lane-vouchers` | 查询车道级回切凭证及其证据依据 |
+| `GET` | `/api/quote/decisions` | 查询整车报价护栏裁决记录 |
+| `GET` | `/api/quote/lane-states` | 查询各车道护栏模式（`TRIAL`/`BASELINE`） |
+| `POST` | `/api/quote/bench` | 高峰并发 p99 尾延迟与峰值内存一成增幅基准 |

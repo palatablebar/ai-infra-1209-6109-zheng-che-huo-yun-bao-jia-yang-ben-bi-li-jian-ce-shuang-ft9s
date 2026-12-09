@@ -32,7 +32,20 @@ lane_traffic_hasher    mutex_slot_alloc    noshow_guardrail    srm_chi_detector
                                   | (状态变更 + routing_digest 失效广播)
                          breaker_state_ctl  ---> ortho_layer_router
                                             ---> mutex_slot_alloc
+
+quote_guardrail（整车报价护栏，横向编排于路由裁决之上）
+  price_book        按 lane_id 隔离的基准价目录/稳健中位数/单车天价隔离
+  empty_tracker     车队级持续放空连串检测 + 爽约率 UNKNOWN/KNOWN/Wilson
+  continuation      证据充分续试 / 证据不足继续攒样 / 多车队放空回切 / 费用止损
+  benchmark          高峰并发 p99 尾延迟与峰值内存一成增幅门限
+        ^ 消费 RoutingDecisionTicket（ticket_id + routing_digest）
+        | 产出 QuotePriceDecision / LaneGuardVerdict / LaneRollbackVoucher
+        +--> core.ab_wal_store（lane_guard_state / lane_rollback_vouchers /
+                               quote_price_decisions 三表 + breaker_vouchers 镜像）
+        +--> experiment_journal 统一台账（LANE_ROLLBACK 镜像凭证，证据可查）
 ```
+
+跨模块调用严格限定通过各子包公开接口（`__init__.py`、`contracts.py`、`service.py`）进行；`quote_guardrail` 只依赖 `core` 与 `noshow_guardrail` 的 Welford 工具，对路由/熔断的依赖全部通过 `RoutingDecisionTicket` 数据契约由 `server` 编排层注入，无循环依赖。
 
 ## 3. 核心机制设计
 
@@ -65,3 +78,14 @@ lane_traffic_hasher    mutex_slot_alloc    noshow_guardrail    srm_chi_detector
 ### 3.7 只读存储自动降级与原子落盘
 
 `core/ab_wal_store.py` 在初始化目标数据库路径失败（如权限受限或目标目录被常规文件占位阻塞）时，自动回退至进程临时目录创建可写 SQLite WAL 库，并置位 `degraded_storage=True` 及降级原因，保证分流与诊断服务在降级环境下继续可用。台账快照导出采用“同目录临时文件写入 + `fsync` + `os.replace`”原子替换。
+
+### 3.8 整车报价护栏：新线适用价、车道隔离与证据化回切
+
+`quote_guardrail` 在正交分流裁决之上提供车道级报价安全层，落实六条业务裁决：
+
+1. **新线首单适用价**：`QuoteGuardrailService.resolve_quote` 消费 `RoutingDecisionTicket`（或等价 assignment 上下文），以定价层命中的 `assigned_variant`/`experiment_id` 在 `quote_guardrail_policy.trial_price_rules` 中确定性查找价格规则（基线 / 乘数 / 折扣 / 固定价 / 调整额），结合车道基准价（显式传入 > 配置目录 > 本车道稳健中位数）计算 `final_quote_price`，并标记 `price_source=BASELINE_PRICE|TRIAL_PRICE`、`is_new_lane` 与 `ticket_id/routing_digest`。裁决单变体优先于请求自带上下文，保证“报价按裁决走”。
+2. **爽约率可知性**：车道/实验臂在成交为 0 时输出 `noshow_rate=null + UNKNOWN`（旧 `ArmMetrics.noshow_rate` 保留 `0.0` 有界兜底以兼容算术）；成交后即使零爽约也输出 `KNOWN=0.0` 与 Wilson 95% 上界，进入完整裁决而非被忽略。
+3. **天价车道隔离**：`LanePriceBook` 的全部统计状态按 `lane_id` 物理分桶并加锁；候选价相对本车道基准倍数 ≥ `extreme_quote_ratio`（默认 3）判定为单车天价，仅写入该车道 `sky_price_records` 隔离桶、不进入基准学习，最终报价由裁决规则给出（天价永不成为报价），因此一条车道的天价不可能改变其他干线的基准或报价。
+4. **多车队持续放空回切**：`LaneEmptyRunTracker` 按 `(ts, 摄入序)` 稳定排序并计算每车队最长连续放空串；≥ `min_distinct_fleets_for_rollback`（2）支车队各自连串 ≥ `min_persistent_empty_streak`（2）即命中 `multi_fleet_persistent_empty`，裁决 `ROLLBACK_BASELINE`，生成 `LRV-` 凭证；凭证 `evidence` 内嵌阈值、指标、每车队连串与证据事件 ID/时间戳，并落 `lane_rollback_vouchers` 表、镜像进 `breaker_vouchers` 统一台账。车道模式持久化于 `lane_guard_state`，回切后该车道所有报价强制基准价并绑定凭证号，其他车道与实验层不受影响。
+5. **证据不足续试裁决**：`continuation.adjudicate_lane_signals` 按“已回切维持 → 硬规则（多车队放空/爽约越线/赔偿上限/人工 stop）→ 证据充分健康续试 → 证据不足继续攒样”的优先级输出结论；证据不足时护栏显式裁决 `CONTINUE_INSUFFICIENT_EVIDENCE`（默认继续，避免试跑一停即永久丢失样本积累），组合接口 `decide_portfolio` 给出 `continuing/rolled/stopped/insufficient` 四份车道清单。空驶赔偿累计触及 `max_deadhead_compensation_per_lane` 时裁决 `STOP_TRIAL_COST_CAP`，对应“先停少赔空驶费”的成本权衡。
+6. **一成性能门**：`benchmark.check_performance_gate` 以 `tail_latency_max_growth_ratio=peak_memory_max_growth_ratio=0.10` 为硬门限；`run_performance_guard_benchmark` 用线程池在相同高峰并发下配对压测路由基线与路由+护栏热路径，采集 p99 尾延迟（线性插值百分位）与臂内 RSS 峰值采样，多次重复取中位数后裁决，CLI `bench` 与 `POST /api/quote/bench` 复用同一报告契约。

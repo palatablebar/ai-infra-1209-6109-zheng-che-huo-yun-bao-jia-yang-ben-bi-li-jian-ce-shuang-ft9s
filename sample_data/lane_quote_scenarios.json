@@ -1,0 +1,131 @@
+{
+  "scenario": "ftl_quote_guardrail_acceptance",
+  "description": "整车报价护栏六类验收场景：新线首单适用价、无成交未知爽约率、单车天价车道隔离、多车队持续放空回切、证据不足续试裁决、回切凭证依据链。",
+  "policy_hint": "阈值见 configs/ab_guardrail_policy.json 的 quote_guardrail 段",
+  "steps": [
+    {"endpoint": "/api/quote/resolve", "payload": {"request_id": "STEP-01-NEW-BASE", "driver_id": "DRV-NEWLANE-01", "lane_id": "LANE-NEW-01", "quote_amount": 5600.0, "variant": "baseline_v0", "experiment_id": "exp_baseline_pricing", "is_new_lane": true}},
+    {"endpoint": "/api/quote/resolve", "payload": {"request_id": "STEP-02-NEW-TRIAL", "driver_id": "DRV-NEWLANE-02", "lane_id": "LANE-NEW-01", "quote_amount": 5600.0, "variant": "surge_bid_v2", "experiment_id": "exp_dynamic_surge_bid", "is_new_lane": true}},
+    {"endpoint": "/api/quote/resolve", "payload": {"request_id": "STEP-03-SKY", "driver_id": "DRV-SKY-PRICE-9", "lane_id": "SH-CD", "quote_amount": 100000.0, "fleet_id": "FLEET-SKY", "variant": "baseline_v0"}},
+    {"endpoint": "/api/quote/resolve", "payload": {"request_id": "STEP-04-OTHER", "driver_id": "DRV-NORMAL-04", "lane_id": "GZ-WH", "quote_amount": 4920.0, "variant": "baseline_v0"}},
+    {"endpoint": "/api/lane/evaluate", "payload": {"lane_id": "LANE-DEADHEAD", "actor": "quote_guardrail_monitor", "routing_digest": "sample-digest-lane-deadhead", "observations": [
+      {"event_id": "DH-A-0", "fleet_id": "FLEET-HUAYUN", "driver_id": "DRV-HY-1", "ts": 1765000100, "empty_run": true, "deadhead_compensation": 420.0},
+      {"event_id": "DH-A-1", "fleet_id": "FLEET-HUAYUN", "driver_id": "DRV-HY-2", "ts": 1765000200, "empty_run": true, "deadhead_compensation": 420.0},
+      {"event_id": "DH-A-2", "fleet_id": "FLEET-HUAYUN", "driver_id": "DRV-HY-3", "ts": 1765000300, "empty_run": true, "deadhead_compensation": 420.0},
+      {"event_id": "DH-B-0", "fleet_id": "FLEET-ZHONGTIE", "driver_id": "DRV-ZT-1", "ts": 1765000150, "empty_run": true, "deadhead_compensation": 380.0},
+      {"event_id": "DH-B-1", "fleet_id": "FLEET-ZHONGTIE", "driver_id": "DRV-ZT-2", "ts": 1765000250, "empty_run": true, "deadhead_compensation": 380.0},
+      {"event_id": "DH-C-0", "fleet_id": "FLEET-SHUNFENG", "driver_id": "DRV-SF-1", "ts": 1765000400, "empty_run": true, "deadhead_compensation": 300.0},
+      {"event_id": "DH-C-1", "fleet_id": "FLEET-SHUNFENG", "driver_id": "DRV-SF-2", "ts": 1765000500, "empty_run": false, "accepted": 1, "noshow": 0}
+    ]}},
+    {"endpoint": "/api/quote/resolve", "payload": {"request_id": "STEP-06-AFTER-ROLLBACK", "driver_id": "DRV-DEADHEAD-1", "lane_id": "LANE-DEADHEAD", "quote_amount": 7777.0, "variant": "surge_bid_v2", "experiment_id": "exp_dynamic_surge_bid"}},
+    {"endpoint": "/api/lane/evaluate", "payload": {"lane_id": "LANE-NO-DEALS", "routing_digest": "sample-digest-no-deals", "observations": [
+      {"event_id": "ND-1", "fleet_id": "FLEET-NEW", "driver_id": "DRV-ND-1", "ts": 1765000600, "empty_run": false, "exposed": 1, "accepted": 0, "noshow": 0}
+    ]}},
+    {"endpoint": "/api/lane/evaluate", "payload": {"lane_id": "LANE-ZERO-NOSHOW", "routing_digest": "sample-digest-zero-noshow", "deal_summary": {"exposures": 42, "deals": 38, "noshows": 0}}},
+    {"endpoint": "/api/lane/evaluate", "payload": {"lane_id": "LANE-INSUFFICIENT", "routing_digest": "sample-digest-insufficient", "observations": [
+      {"event_id": "IS-1", "fleet_id": "FLEET-Trial", "driver_id": "DRV-IS-1", "ts": 1765000700, "empty_run": false, "accepted": 1, "noshow": 0},
+      {"event_id": "IS-2", "fleet_id": "FLEET-Trial", "driver_id": "DRV-IS-2", "ts": 1765000800, "empty_run": false, "accepted": 1, "noshow": 0}
+    ]}}
+  ],
+  "quote_requests": [
+    {
+      "request_id": "QG-NEW-BASE-001",
+      "driver_id": "DRV-NEWLANE-01",
+      "lane_id": "LANE-NEW-01",
+      "quote_amount": 5600.0,
+      "variant": "baseline_v0",
+      "experiment_id": "exp_baseline_pricing",
+      "is_new_lane": true
+    },
+    {
+      "request_id": "QG-NEW-TRIAL-002",
+      "driver_id": "DRV-NEWLANE-02",
+      "lane_id": "LANE-NEW-01",
+      "quote_amount": 5600.0,
+      "variant": "surge_bid_v2",
+      "experiment_id": "exp_dynamic_surge_bid",
+      "is_new_lane": true
+    },
+    {
+      "request_id": "QG-SKY-ISOLATE-003",
+      "driver_id": "DRV-SKY-PRICE-9",
+      "lane_id": "SH-CD",
+      "quote_amount": 100000.0,
+      "fleet_id": "FLEET-SKY",
+      "variant": "baseline_v0",
+      "experiment_id": "exp_baseline_pricing"
+    },
+    {
+      "request_id": "QG-OTHER-LANE-004",
+      "driver_id": "DRV-NORMAL-04",
+      "lane_id": "GZ-WH",
+      "quote_amount": 4920.0,
+      "variant": "baseline_v0",
+      "experiment_id": "exp_baseline_pricing"
+    },
+    {
+      "request_id": "QG-AFTER-ROLLBACK-005",
+      "driver_id": "DRV-DEADHEAD-1",
+      "lane_id": "LANE-DEADHEAD",
+      "quote_amount": 7777.0,
+      "variant": "surge_bid_v2",
+      "experiment_id": "exp_dynamic_surge_bid"
+    }
+  ],
+  "lane_evaluations": [
+    {
+      "lane_id": "LANE-DEADHEAD",
+      "actor": "quote_guardrail_monitor",
+      "routing_digest": "sample-digest-lane-deadhead",
+      "observations": [
+        {"event_id": "DH-A-0", "fleet_id": "FLEET-HUAYUN", "driver_id": "DRV-HY-1", "ts": 1765000100, "empty_run": true, "deadhead_compensation": 420.0},
+        {"event_id": "DH-A-1", "fleet_id": "FLEET-HUAYUN", "driver_id": "DRV-HY-2", "ts": 1765000200, "empty_run": true, "deadhead_compensation": 420.0},
+        {"event_id": "DH-A-2", "fleet_id": "FLEET-HUAYUN", "driver_id": "DRV-HY-3", "ts": 1765000300, "empty_run": true, "deadhead_compensation": 420.0},
+        {"event_id": "DH-B-0", "fleet_id": "FLEET-ZHONGTIE", "driver_id": "DRV-ZT-1", "ts": 1765000150, "empty_run": true, "deadhead_compensation": 380.0},
+        {"event_id": "DH-B-1", "fleet_id": "FLEET-ZHONGTIE", "driver_id": "DRV-ZT-2", "ts": 1765000250, "empty_run": true, "deadhead_compensation": 380.0},
+        {"event_id": "DH-C-0", "fleet_id": "FLEET-SHUNFENG", "driver_id": "DRV-SF-1", "ts": 1765000400, "empty_run": true, "deadhead_compensation": 300.0},
+        {"event_id": "DH-C-1", "fleet_id": "FLEET-SHUNFENG", "driver_id": "DRV-SF-2", "ts": 1765000500, "empty_run": false, "accepted": 1, "noshow": 0}
+      ]
+    },
+    {
+      "lane_id": "LANE-NO-DEALS",
+      "actor": "quote_guardrail_monitor",
+      "routing_digest": "sample-digest-no-deals",
+      "observations": [
+        {"event_id": "ND-1", "fleet_id": "FLEET-NEW", "driver_id": "DRV-ND-1", "ts": 1765000600, "empty_run": false, "exposed": 1, "accepted": 0, "noshow": 0}
+      ]
+    },
+    {
+      "lane_id": "LANE-ZERO-NOSHOW",
+      "actor": "quote_guardrail_monitor",
+      "routing_digest": "sample-digest-zero-noshow",
+      "deal_summary": {"exposures": 42, "deals": 38, "noshows": 0}
+    },
+    {
+      "lane_id": "LANE-INSUFFICIENT",
+      "actor": "quote_guardrail_monitor",
+      "routing_digest": "sample-digest-insufficient",
+      "observations": [
+        {"event_id": "IS-1", "fleet_id": "FLEET-Trial", "driver_id": "DRV-IS-1", "ts": 1765000700, "empty_run": false, "accepted": 1, "noshow": 0},
+        {"event_id": "IS-2", "fleet_id": "FLEET-Trial", "driver_id": "DRV-IS-2", "ts": 1765000800, "empty_run": false, "accepted": 1, "noshow": 0}
+      ]
+    }
+  ],
+  "portfolio_request": {
+    "actor": "lane_portfolio_guard",
+    "routing_digest": "sample-digest-portfolio",
+    "lanes": [
+      {"lane_id": "LANE-PORT-HEALTHY", "deal_summary": {"exposures": 60, "deals": 48, "noshows": 2}},
+      {"lane_id": "LANE-PORT-NEW-TRIAL", "observations": [{"fleet_id": "F1", "empty_run": false, "accepted": 1}]},
+      {
+        "lane_id": "LANE-PORT-DEADHEAD",
+        "observations": [
+          {"fleet_id": "F1", "event_id": "P1-0", "ts": 1, "empty_run": true},
+          {"fleet_id": "F1", "event_id": "P1-1", "ts": 2, "empty_run": true},
+          {"fleet_id": "F2", "event_id": "P2-0", "ts": 1, "empty_run": true},
+          {"fleet_id": "F2", "event_id": "P2-1", "ts": 2, "empty_run": true}
+        ]
+      }
+    ]
+  },
+  "bench_hint": {"concurrency": 16, "requests": 1000, "warmup": 100, "repeats": 3, "tail_and_memory_max_growth": 0.1}
+}
